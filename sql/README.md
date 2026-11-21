@@ -131,3 +131,35 @@ password and `NO_BACKSLASH_ESCAPES`. Missing/short password, missing database,
 missing tables and existing-account refusal checks passed. Collector and SELECT-only reader provisioning and socket authentication have
 been verified. Run the scripts yourself to provision your own database; the
 repository contains reusable SQL and no generated passwords.
+
+## Speed up latest-reading queries
+
+Use this procedure on an existing schema-version-1 database before installing
+the updated Tapo apps.d profile. The bootstrap schema already contains the index.
+
+1. Back up your database and deployed app profile using your normal procedure.
+2. Run the additive repair as a database administrator from this project root:
+
+   ```sh
+   ssh -o StrictHostKeyChecking=yes operator@198.51.100.20 \
+     'sudo mariadb --protocol=socket --socket=/run/mysqld/mysqld.sock' \
+     < sql/add-latest-reading-index.sql
+   ```
+
+   Replace the documentation host and account with your deployment values.
+   The script requests an online InnoDB index build with concurrent writes and
+   limits metadata-lock waiting to five seconds. If it fails, investigate the
+   error before retrying. Do not use the client's --force option.
+3. Verify idx_measurements_latest_live lists sensor_id, source, collected_at and
+   id in that order. IF NOT EXISTS permits reruns but does not validate a
+   preexisting index's definition.
+4. Install mcp/apps.d/tapo.json in protected MCP configuration, stop MCP, run its
+   configuration check as its service account, then start MCP to load the profile.
+5. Read current conditions and collection health through MCP and confirm queries
+   finish within the existing five-second limit.
+
+This adds one index; it does not change records, schema version 1, grants, OAuth
+or collector configuration. The collector remains running. Restore the previous
+app profile to roll back query behavior; the extra index is compatible with it
+and can remain installed. Avoid rerunning the one-time bootstrap on an existing
+database. See the [integration guide](../mcp/README.md) for the fixture regression.

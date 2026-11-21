@@ -70,6 +70,7 @@ CREATE TABLE measurements (
     PRIMARY KEY (id),
     UNIQUE KEY uq_measurements_key (measurement_key),
     KEY idx_measurements_collected (sensor_id, collected_at),
+    KEY idx_measurements_latest_live (sensor_id, source, collected_at, id),
     KEY idx_measurements_observed (sensor_id, observed_at),
     CONSTRAINT fk_measurements_sensor FOREIGN KEY (sensor_id)
         REFERENCES sensors (id) ON DELETE RESTRICT ON UPDATE RESTRICT,

@@ -4,6 +4,13 @@ These files expose collector schema version 1 through the independent MariaDB
 MCP service. The collector owns schema and ingestion; the generic service loads
 the JSON definitions after restart.
 
+For an existing database, first apply the additive
+[latest-reading index repair](../sql/add-latest-reading-index.sql) as described in
+[SQL setup](../sql/README.md#speed-up-latest-reading-queries). New bootstrap schemas
+already include this index. The three latest-reading tools use an indexed lookup
+per sensor, ordered by collection time and measurement ID, rather than ranking
+all accumulated live history. The collector and reader permissions stay unchanged.
+
 Copy the definition and connection into protected service configuration:
 
 ```text
@@ -48,3 +55,20 @@ The four tools pass fixture and deployment acceptance. ChatGPT OAuth linking
 and telemetry reads are confirmed. Configure the public HTTPS URL, exact client
 callback, listener and protected credentials in the independent MCP service;
 these deployment-specific values are kept outside the published files.
+
+## Check latest-reading scalability
+
+Start the private MariaDB fixture documented in the independent MCP project's
+[acceptance guide](../../mariadb-mcp/docs/private-acceptance.md), then load
+mcp/fixtures/schema.sql there. From this project's root, run:
+
+```sh
+TMPDIR=/build/tmp PYTHONDONTWRITEBYTECODE=1 python3 mcp/test_latest_readings.py -v
+```
+
+The check adds 40,000 synthetic older live rows only to the fixed private fixture,
+uses MariaDB ANALYZE to verify bounded row work for all three latest-reading
+tools, and removes those synthetic rows in cleanup. It never connects to the
+automation database. Reload the time-relative fixture immediately before running
+the independent private acceptance harness for ties, future/stale/no-reading
+semantics, scope isolation, and restart compatibility.
