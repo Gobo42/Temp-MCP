@@ -60,6 +60,23 @@ The diagnostic prints device IDs and readings but creates no collector config an
 writes no database rows. A successful diagnostic doesn't automatically enable a
 sensor in the poller.
 
+### Recover from a hub authentication rejection
+
+If the service exits with status 78 and the log says the hub rejected
+authentication, check the hub address and the protected Tapo credentials.
+Set `username` to the full email address used to sign in to the Tapo app.
+An alias that worked previously can fail after a change to Third-Party
+Compatibility. A `HASH_MISMATCH` alone does not identify which field is wrong.
+
+Run the read-only `diagnose` command above using the configured hub and
+credential path. The `check` command on its own verifies local settings and
+database access without signing in to the hub. Avoid repeated failed logins.
+Once the expected sensors return readings, update the saved deployment copies,
+keep credentials at mode `0600`, and start the failed service with
+`sudo systemctl start tapo-telemetry`. Verify fresh commits in the journal.
+The hub can supply available 15-minute history for a gap. Missed live samples
+remain missing.
+
 ## Create the first configuration
 
 Use a destination that doesn't exist, with an existing parent directory:

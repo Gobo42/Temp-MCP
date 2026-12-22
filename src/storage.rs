@@ -58,11 +58,7 @@ impl Batch {
         {
             return Err("Invalid spool batch metadata");
         }
-        let config = config::CollectorConfig::new(
-            "127.0.0.1".parse().unwrap(),
-            self.sensors.iter().map(|s| s.sensor.clone()).collect(),
-        );
-        config.validate()?;
+        config::validate_sensors(self.sensors.iter().map(|s| &s.sensor))?;
         let mut keys = std::collections::HashSet::new();
         for sensor in &self.sensors {
             if sensor.error.as_ref().is_some_and(|s| s.len() > 2048) {
@@ -378,6 +374,16 @@ mod tests {
         std::fs::write(&path, b"invalid").unwrap();
         assert!(spool.pending().is_err());
         assert!(path.exists());
+    }
+    #[test]
+    fn validates_spooled_sensors_without_a_hub_address() {
+        let mut batch = sample_batch();
+        assert!(batch.validate().is_ok());
+        batch.sensors.push(batch.sensors[0].clone());
+        assert!(batch.validate().is_err());
+        batch.sensors.pop();
+        batch.sensors[0].sensor.enabled = false;
+        assert!(batch.validate().is_err());
     }
     #[test]
     fn rejects_invalid_measurements_and_distinguishes_event_identity() {

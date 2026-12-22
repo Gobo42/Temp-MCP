@@ -66,33 +66,40 @@ impl CollectorConfig {
         {
             return Err("Configuration paths and spool limit must not be empty or zero");
         }
-        let mut ids = HashSet::new();
-        for sensor in &self.sensors {
-            if !valid_id(&sensor.id) || !ids.insert(&sensor.id) {
-                return Err(
-                    "Sensor IDs must be unique ASCII letters/digits/hyphens/underscores, at most 128 characters",
-                );
-            }
-            if !matches!(sensor.model.as_str(), "T310" | "T315") {
-                return Err("Only T310 and T315 sensors are supported");
-            }
-            if sensor.name.trim().is_empty()
-                || sensor.name.chars().count() > 128
-                || sensor.name.chars().any(char::is_control)
-                || sensor.room.as_ref().is_some_and(|room| {
-                    room.chars().count() > 64 || room.chars().any(char::is_control)
-                })
-            {
-                return Err(
-                    "Sensor names must be nonblank and at most 128 characters; rooms at most 64; no control characters",
-                );
-            }
-        }
-        if !self.sensors.iter().any(|s| s.enabled) {
-            return Err("Enable at least one environmental sensor");
-        }
-        Ok(())
+        validate_sensors(&self.sensors)
     }
+}
+
+pub fn validate_sensors<'a>(sensors: impl IntoIterator<Item = &'a SensorConfig>) -> Result<()> {
+    let mut ids = HashSet::new();
+    let mut enabled = false;
+    for sensor in sensors {
+        enabled |= sensor.enabled;
+        if !valid_id(&sensor.id) || !ids.insert(&sensor.id) {
+            return Err(
+                "Sensor IDs must be unique ASCII letters/digits/hyphens/underscores, at most 128 characters",
+            );
+        }
+        if !matches!(sensor.model.as_str(), "T310" | "T315") {
+            return Err("Only T310 and T315 sensors are supported");
+        }
+        if sensor.name.trim().is_empty()
+            || sensor.name.chars().count() > 128
+            || sensor.name.chars().any(char::is_control)
+            || sensor
+                .room
+                .as_ref()
+                .is_some_and(|room| room.chars().count() > 64 || room.chars().any(char::is_control))
+        {
+            return Err(
+                "Sensor names must be nonblank and at most 128 characters; rooms at most 64; no control characters",
+            );
+        }
+    }
+    if !enabled {
+        return Err("Enable at least one environmental sensor");
+    }
+    Ok(())
 }
 
 pub fn valid_id(id: &str) -> bool {
