@@ -5,6 +5,14 @@ storing telemetry in MariaDB. The executable includes a read-only diagnostic,
 an interactive setup wizard, target database validation, and a collector with
 durable disk buffering.
 
+## Build a Linux distribution
+
+Run `sh deploy/package.sh` on the Linux x86-64 development host with Rust and
+the mounted `/build` volume. Transfer the archive and checksum from `dist/`.
+Verify with `sha256sum -c "$archive.sha256"`, extract with `tar xzf "$archive"`
+and enter `tapo-environmental-telemetry-system/`. Use `bin/tapo-telemetry`
+and the [deployment guide](deploy/README.md).
+
 ## Workflow guide
 
 See [Set up collection and add sensors](docs/workflow.md) for initial credentials,
@@ -190,3 +198,8 @@ File references are relative to the file containing them, so moving the set
 requires no path edits. Passwords stay out of connection settings. Credential
 files must remain readable only by their owner, with ownership allowing the
 collector service account to read them.
+
+## Internal watchdog
+
+See [Watchdog v2.1 setup and verification](docs/watchdog.md) for the optional
+direct HTTP listener and the Infra Manager probe URL.

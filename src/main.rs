@@ -11,6 +11,7 @@ mod collector;
 mod config;
 mod setup;
 mod storage;
+mod watchdog;
 
 const HELP: &str = "Read-only H100 data access test\n\
 Usage: tapo-telemetry --hub IP [--credentials FILE]\n\

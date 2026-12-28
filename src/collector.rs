@@ -1,6 +1,7 @@
 use crate::{
     config::{self, Loaded, Result},
     storage::{Batch, Database, Measurement, SensorBatch, Spool, batch_id, measurement_key},
+    watchdog::{Outcome, Watchdog},
 };
 use chrono::{DateTime, Utc};
 use std::{future::Future, path::Path, time::Duration};
@@ -51,7 +52,21 @@ struct Poll {
     batch: Batch,
     auth_rejected: bool,
 }
-async fn poll(loaded: &Loaded, live: bool, history_due: bool) -> Result<Poll> {
+fn sensor_outcome(monitor: Option<&Watchdog>, id: &str, operation: &str, success: bool) {
+    if let Some(m) = monitor {
+        m.record(
+            &format!("{operation}/{id}"),
+            if success { Outcome::Ok } else { Outcome::Poll },
+        );
+    }
+}
+
+async fn poll(
+    loaded: &Loaded,
+    live: bool,
+    history_due: bool,
+    monitor: Option<&Watchdog>,
+) -> Result<Poll> {
     let config = &loaded.config;
     let hub = request(
         ApiClient::new(loaded.tapo.username.clone(), loaded.tapo.password.clone())
@@ -80,6 +95,14 @@ async fn poll(loaded: &Loaded, live: bool, history_due: bool) -> Result<Poll> {
         let available =
             matches!(device, Some(ChildDeviceHubResult::T31X(d)) if d.model == sensor.model);
         if auth_rejected || !available {
+            if !auth_rejected {
+                if live {
+                    sensor_outcome(monitor, &sensor.id, "live", false);
+                }
+                if history_due {
+                    sensor_outcome(monitor, &sensor.id, "history", false);
+                }
+            }
             item.success = false;
             item.error = Some(
                 if auth_rejected {
@@ -130,8 +153,12 @@ async fn poll(loaded: &Loaded, live: bool, history_due: bool) -> Result<Poll> {
                 item.error = Some(message.into());
                 auth_rejected |= message == AUTH_REJECTED;
             }
+            if !auth_rejected {
+                sensor_outcome(monitor, &sensor.id, "live", item.success);
+            }
         }
         if history_due && !auth_rejected {
+            let mut history_ok = true;
             match request(handler.get_temperature_humidity_records()).await {
                 Ok(history) => {
                     let collected_at = Utc::now();
@@ -159,6 +186,7 @@ async fn poll(loaded: &Loaded, live: bool, history_due: bool) -> Result<Poll> {
                             }
                             _ => {
                                 item.success = false;
+                                history_ok = false;
                                 item.error = Some("Invalid historical reading".into());
                             }
                         }
@@ -168,7 +196,11 @@ async fn poll(loaded: &Loaded, live: bool, history_due: bool) -> Result<Poll> {
                     item.success = false;
                     item.error = Some(message.into());
                     auth_rejected |= message == AUTH_REJECTED;
+                    history_ok = false;
                 }
+            }
+            if !auth_rejected {
+                sensor_outcome(monitor, &sensor.id, "history", history_ok);
             }
         }
         batch.sensors.push(item);
@@ -188,6 +220,20 @@ pub async fn check(path: &Path) -> Result<()> {
     );
     Ok(())
 }
+async fn drain(database: &Database, spool: &Spool, monitor: Option<&Watchdog>) -> Result<usize> {
+    let result = database.drain(spool).await;
+    if let Some(m) = monitor {
+        let outcome = match result {
+            Ok(0) => return result, // No database request was made.
+            Ok(_) => Outcome::Ok,
+            Err(crate::storage::DB_DENIED) => Outcome::Auth,
+            Err(_) => Outcome::Database,
+        };
+        m.record("storage", outcome);
+    }
+    result
+}
+
 pub async fn run(path: &Path, once: bool) -> Result<()> {
     let loaded = config::load(path)?;
     let database = Database::new(&loaded)?;
@@ -197,13 +243,19 @@ pub async fn run(path: &Path, once: bool) -> Result<()> {
         .map_err(|_| "Cannot register shutdown signal")?;
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .map_err(|_| "Cannot register shutdown signal")?;
-    if let Err(message) = database.drain(&spool).await {
-        eprintln!("{message}");
-    }
+    let watchdog = if once {
+        None
+    } else {
+        crate::watchdog::start().await?
+    };
     println!(
         "Collector started for {} enabled sensors.",
         loaded.config.sensors.iter().filter(|s| s.enabled).count()
     );
+    if let Err(message) = drain(&database, &spool, watchdog.as_ref()).await {
+        eprintln!("{message}");
+    }
+    let mut hub_paused = false;
     let mut live_at = Instant::now();
     let mut history_at = live_at;
     loop {
@@ -213,31 +265,46 @@ pub async fn run(path: &Path, once: bool) -> Result<()> {
         let mut failed = false;
         let mut auth_rejected = false;
         if live || history_due {
-            match poll(&loaded, live, history_due).await {
-                Ok(result) => {
-                    failed = result.batch.sensors.iter().any(|s| !s.success);
-                    auth_rejected = result.auth_rejected;
-                    for sensor in &result.batch.sensors {
-                        if let Some(error) = &sensor.error {
-                            eprintln!("Sensor {}: {error}", sensor.sensor.id);
-                        }
-                    }
-                    let count: usize = result
-                        .batch
-                        .sensors
-                        .iter()
-                        .map(|s| s.measurements.len())
-                        .sum();
-                    spool.enqueue(&result.batch)?;
-                    println!(
-                        "Saved durable batch {} with {count} measurements.",
-                        result.batch.id
-                    );
+            if !hub_paused {
+                let result = poll(&loaded, live, history_due, watchdog.as_ref()).await;
+                auth_rejected = match &result {
+                    Ok(p) => p.auth_rejected,
+                    Err(message) => *message == AUTH_REJECTED,
+                };
+                if let Some(m) = &watchdog {
+                    let outcome = if auth_rejected {
+                        Outcome::Auth
+                    } else if result.is_err() {
+                        Outcome::Poll
+                    } else {
+                        Outcome::Ok
+                    };
+                    hub_paused = m.record("hub", outcome);
                 }
-                Err(message) => {
-                    eprintln!("{message}");
-                    failed = true;
-                    auth_rejected = message == AUTH_REJECTED;
+                match result {
+                    Ok(result) => {
+                        failed = result.batch.sensors.iter().any(|s| !s.success);
+                        for sensor in &result.batch.sensors {
+                            if let Some(error) = &sensor.error {
+                                eprintln!("Sensor {}: {error}", sensor.sensor.id);
+                            }
+                        }
+                        let count: usize = result
+                            .batch
+                            .sensors
+                            .iter()
+                            .map(|s| s.measurements.len())
+                            .sum();
+                        spool.enqueue(&result.batch)?;
+                        println!(
+                            "Saved durable batch {} with {count} measurements.",
+                            result.batch.id
+                        );
+                    }
+                    Err(message) => {
+                        eprintln!("{message}");
+                        failed = true;
+                    }
                 }
             }
             let finished = Instant::now();
@@ -249,7 +316,7 @@ pub async fn run(path: &Path, once: bool) -> Result<()> {
                     next_deadline(history_at, finished, loaded.config.history_interval_seconds);
             }
         }
-        match database.drain(&spool).await {
+        match drain(&database, &spool, watchdog.as_ref()).await {
             Ok(count) if count > 0 => println!("Committed {count} batches to MariaDB."),
             Ok(_) => {}
             Err(message) => {
@@ -258,7 +325,18 @@ pub async fn run(path: &Path, once: bool) -> Result<()> {
             }
         }
         if auth_rejected {
-            return Err(AUTH_REJECTED);
+            if watchdog.is_none() {
+                return Err(AUTH_REJECTED);
+            }
+            if hub_paused {
+                eprintln!("Hub authentication repeatedly rejected. Polling paused until restart.");
+            } else {
+                // Both schedules use the same credentials. Avoid immediate retries.
+                let retry = Instant::now()
+                    + Duration::from_secs(loaded.config.poll_interval_seconds.max(300));
+                live_at = live_at.max(retry);
+                history_at = history_at.max(retry);
+            }
         }
         if once {
             return if failed {

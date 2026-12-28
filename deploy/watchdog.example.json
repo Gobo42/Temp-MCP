@@ -1,0 +1,9 @@
+{
+  "bind_ip": "192.0.2.10",
+  "port": 19441,
+  "allowed_cidrs": [
+    "192.0.2.35/32"
+  ],
+  "warning_after": 3,
+  "auth_unhealthy_after": 2
+}

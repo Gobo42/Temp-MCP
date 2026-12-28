@@ -55,3 +55,6 @@ superpowers/
 # Keep every real configuration bundle private; publish root templates only
 /config/*
 !/config/*.example.json
+
+# Site-specific monitoring settings
+/deploy/watchdog.json

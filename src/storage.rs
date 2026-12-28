@@ -266,25 +266,28 @@ impl Database {
             .map_err(|_| "MariaDB transaction timed out; batch retained for replay")?
     }
     async fn insert_inner(&self, batch: &Batch) -> Result<()> {
-        let mut conn = Conn::new(self.options.clone())
-            .await
-            .map_err(|_| "MariaDB connection failed; batch retained for replay")?;
+        let mut conn = Conn::new(self.options.clone()).await.map_err(|e| {
+            storage_error(e, "MariaDB connection failed; batch retained for replay")
+        })?;
         let mut tx = conn
             .start_transaction(TxOpts::default())
             .await
-            .map_err(|_| "Cannot start MariaDB transaction")?;
+            .map_err(|e| storage_error(e, "Cannot start MariaDB transaction"))?;
         let at = sql_time(batch.collected_at);
         for item in &batch.sensors {
             let sensor = &item.sensor;
-            tx.exec_drop("INSERT INTO sensors (id,hub_id,model,name,location,enabled,first_seen,last_seen) VALUES (:id,:hub,:model,:name,:room,:enabled,:at,:at) ON DUPLICATE KEY UPDATE hub_id=IF(VALUES(last_seen)>=last_seen,VALUES(hub_id),hub_id),model=IF(VALUES(last_seen)>=last_seen,VALUES(model),model),name=IF(VALUES(last_seen)>=last_seen,VALUES(name),name),location=IF(VALUES(last_seen)>=last_seen,VALUES(location),location),enabled=IF(VALUES(last_seen)>=last_seen,VALUES(enabled),enabled),last_seen=GREATEST(last_seen,VALUES(last_seen))", params! { "id" => &sensor.id, "hub" => &batch.hub_id, "model" => &sensor.model, "name" => &sensor.name, "room" => &sensor.room, "enabled" => sensor.enabled, "at" => &at }).await.map_err(|_| "Cannot upsert sensor metadata; batch retained")?;
+            tx.exec_drop("INSERT INTO sensors (id,hub_id,model,name,location,enabled,first_seen,last_seen) VALUES (:id,:hub,:model,:name,:room,:enabled,:at,:at) ON DUPLICATE KEY UPDATE hub_id=IF(VALUES(last_seen)>=last_seen,VALUES(hub_id),hub_id),model=IF(VALUES(last_seen)>=last_seen,VALUES(model),model),name=IF(VALUES(last_seen)>=last_seen,VALUES(name),name),location=IF(VALUES(last_seen)>=last_seen,VALUES(location),location),enabled=IF(VALUES(last_seen)>=last_seen,VALUES(enabled),enabled),last_seen=GREATEST(last_seen,VALUES(last_seen))", params! { "id" => &sensor.id, "hub" => &batch.hub_id, "model" => &sensor.model, "name" => &sensor.name, "room" => &sensor.room, "enabled" => sensor.enabled, "at" => &at }).await.map_err(|e| storage_error(e, "Cannot upsert sensor metadata; batch retained"))?;
             for measurement in &item.measurements {
-                tx.exec_drop("INSERT INTO measurements (measurement_key,sensor_id,observed_at,collected_at,temperature_c,humidity_pct,low_battery,source,resolution_seconds,batch_id) VALUES (:key,:sensor,:observed,:collected,:temp,:humidity,:battery,:source,:resolution,:batch) ON DUPLICATE KEY UPDATE temperature_c=IF(VALUES(collected_at)>collected_at AND source='history',VALUES(temperature_c),temperature_c),humidity_pct=IF(VALUES(collected_at)>collected_at AND source='history',VALUES(humidity_pct),humidity_pct),batch_id=IF(VALUES(collected_at)>collected_at AND source='history',VALUES(batch_id),batch_id),collected_at=IF(source='history',GREATEST(collected_at,VALUES(collected_at)),collected_at)", params! { "key" => &measurement.key, "sensor" => &sensor.id, "observed" => measurement.observed_at.map(sql_time), "collected" => sql_time(measurement.collected_at), "temp" => measurement.temperature_c, "humidity" => measurement.humidity_pct, "battery" => measurement.low_battery, "source" => &measurement.source, "resolution" => measurement.resolution_seconds, "batch" => &batch.id }).await.map_err(|_| "Cannot insert measurements; transaction rolled back and batch retained")?;
+                tx.exec_drop("INSERT INTO measurements (measurement_key,sensor_id,observed_at,collected_at,temperature_c,humidity_pct,low_battery,source,resolution_seconds,batch_id) VALUES (:key,:sensor,:observed,:collected,:temp,:humidity,:battery,:source,:resolution,:batch) ON DUPLICATE KEY UPDATE temperature_c=IF(VALUES(collected_at)>collected_at AND source='history',VALUES(temperature_c),temperature_c),humidity_pct=IF(VALUES(collected_at)>collected_at AND source='history',VALUES(humidity_pct),humidity_pct),batch_id=IF(VALUES(collected_at)>collected_at AND source='history',VALUES(batch_id),batch_id),collected_at=IF(source='history',GREATEST(collected_at,VALUES(collected_at)),collected_at)", params! { "key" => &measurement.key, "sensor" => &sensor.id, "observed" => measurement.observed_at.map(sql_time), "collected" => sql_time(measurement.collected_at), "temp" => measurement.temperature_c, "humidity" => measurement.humidity_pct, "battery" => measurement.low_battery, "source" => &measurement.source, "resolution" => measurement.resolution_seconds, "batch" => &batch.id }).await.map_err(|e| storage_error(e, "Cannot insert measurements; transaction rolled back and batch retained"))?;
             }
-            tx.exec_drop("INSERT INTO collector_status (sensor_id,last_attempt,last_success,consecutive_failures,last_error) VALUES (:id,:at,:success_at,:failures,:error) ON DUPLICATE KEY UPDATE last_success=IF(VALUES(last_attempt)>COALESCE(last_attempt,'1000-01-01') AND :success,VALUES(last_success),last_success),consecutive_failures=IF(VALUES(last_attempt)>COALESCE(last_attempt,'1000-01-01'),IF(:success,0,consecutive_failures+1),consecutive_failures),last_error=IF(VALUES(last_attempt)>COALESCE(last_attempt,'1000-01-01'),VALUES(last_error),last_error),last_attempt=GREATEST(COALESCE(last_attempt,'1000-01-01'),VALUES(last_attempt))", params! { "id" => &sensor.id, "at" => &at, "success_at" => if item.success { Some(&at) } else { None }, "failures" => u32::from(!item.success), "error" => &item.error, "success" => item.success }).await.map_err(|_| "Cannot update collector status; batch retained")?;
+            tx.exec_drop("INSERT INTO collector_status (sensor_id,last_attempt,last_success,consecutive_failures,last_error) VALUES (:id,:at,:success_at,:failures,:error) ON DUPLICATE KEY UPDATE last_success=IF(VALUES(last_attempt)>COALESCE(last_attempt,'1000-01-01') AND :success,VALUES(last_success),last_success),consecutive_failures=IF(VALUES(last_attempt)>COALESCE(last_attempt,'1000-01-01'),IF(:success,0,consecutive_failures+1),consecutive_failures),last_error=IF(VALUES(last_attempt)>COALESCE(last_attempt,'1000-01-01'),VALUES(last_error),last_error),last_attempt=GREATEST(COALESCE(last_attempt,'1000-01-01'),VALUES(last_attempt))", params! { "id" => &sensor.id, "at" => &at, "success_at" => if item.success { Some(&at) } else { None }, "failures" => u32::from(!item.success), "error" => &item.error, "success" => item.success }).await.map_err(|e| storage_error(e, "Cannot update collector status; batch retained"))?;
         }
-        tx.commit()
-            .await
-            .map_err(|_| "MariaDB commit failed; batch retained for idempotent replay")?;
+        tx.commit().await.map_err(|e| {
+            storage_error(
+                e,
+                "MariaDB commit failed; batch retained for idempotent replay",
+            )
+        })?;
         let _ = conn.disconnect().await;
         Ok(())
     }
@@ -300,6 +303,19 @@ impl Database {
 }
 fn sql_time(time: DateTime<Utc>) -> String {
     time.format("%Y-%m-%d %H:%M:%S%.3f").to_string()
+}
+
+pub(crate) const DB_DENIED: &str = "MariaDB access denied, batch retained";
+
+fn storage_error(error: mysql_async::Error, default: &'static str) -> &'static str {
+    match error {
+        mysql_async::Error::Server(e)
+            if matches!(e.code, 1044 | 1045 | 1142 | 1143 | 1227 | 1370 | 1698) =>
+        {
+            DB_DENIED
+        }
+        _ => default,
+    }
 }
 
 #[cfg(test)]
